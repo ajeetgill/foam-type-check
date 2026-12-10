@@ -177,7 +177,8 @@ with `refines:` or with no package, Java, CSS.
   `// ftypechecks: foam` or `// ftypechecks: strict`. Do not add `off` to hide a
   problem. Fix the problem.
 - `"hook": "batch"`: the check runs once when you finish your turn, for every file
-  you edited. If it reports problems, fix them before you finish. If the app's git
+  you edited (a subagent: when it finishes, for its own files). If it reports
+  problems, fix them before you finish. The same list is reported once. If the app's git
   folder has a `harness` folder, each run adds one line to `harness/events.jsonl`.
 - DAO topics are typed: `dao.on.put.sub(...)` works on an import of type
   `foam.dao.DAO`. Do not change the import to `foam.dao.AbstractDAO` for that.

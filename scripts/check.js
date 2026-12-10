@@ -11,7 +11,8 @@
 //   node check.js [app dir] --editor    write jsconfig.json in the app, so VS Code (and other editors
 //                                       that use TypeScript) know the FOAM types while you type
 //   node check.js --hook                Claude Code PostToolUse hook (reads the hook JSON on stdin)
-//   node check.js --stop                Claude Code Stop hook: in "batch" mode, checks the files edited this turn
+//   node check.js --stop                Claude Code Stop and SubagentStop hook: in "batch" mode, checks the files
+//                                       this agent edited this turn
 //
 // Settings live in the app, in foam-check.config.json:
 //   app      the app folder (holds foam3/ and pom.js), relative to the config file. Default "."
@@ -43,7 +44,7 @@
 //   3. problems    every problem source turns its findings into problems (rules.js names them)
 //   4. scope       keep the target files' problems (the edited file, or this turn's files), then the new ones
 //   5. output      the mode prints: check, --report, --baseline or --baseline-files
-const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
+const fs = require('fs'), os = require('os'), path = require('path'), { spawnSync } = require('child_process');
 const { RULES, TS, cleanupFix, notReported } = require('./rules');
 const T0 = Date.now();
 const time = what => { if ( process.env.FTYPECHECKS_TIMES ) console.error(`${what}: ${Date.now() - T0} ms`); };
@@ -123,10 +124,31 @@ const stop = text => {
   process.exit(asHook ? 2 : 1);
 };
 
+// Batch mode: each agent keeps its own list of the files it edited this turn, so a Stop
+// (the main agent) or a SubagentStop (agent_id in the input) checks only that agent's files.
+const owner = `${input.session_id || 'no-session'}-${input.agent_id || 'main'}`.replace(/[^\w-]/g, '-');
+const pendingOf = configFile => path.join(path.dirname(configFile), '.foam-check', `pending-${owner}.json`);
+const readList = f => { try { return JSON.parse(fs.readFileSync(f, 'utf8')).filter(x => fs.existsSync(x)); } catch (e) { return []; } };
+
+// The Stop hook's config: the one whose .foam-check holds this agent's list. An agent can
+// edit in another worktree of the repo than its cwd (a bench), so each worktree is looked at.
+// Only called with the config found from the cwd: worktrees share the committed config, and
+// a repo with none costs no git call.
+function configWithList(file) {
+  if ( readList(pendingOf(file)).length ) return file;
+  const git = (...a) => { const r = spawnSync('git', a, { cwd: path.dirname(file), encoding: 'utf8', timeout: 2000 }); return r.status === 0 ? r.stdout : ''; };
+  const top = git('rev-parse', '--show-toplevel').trim();
+  if ( ! top ) return null;
+  const rel = path.relative(top, file);
+  const trees = git('worktree', 'list', '--porcelain').split('\n').filter(l => l.startsWith('worktree ')).map(l => l.slice(9));
+  return trees.map(t => path.join(t, rel)).find(f => fs.existsSync(f) && readList(pendingOf(f)).length) || null;
+}
+
 function settings() {
   const start = hook ? path.dirname(edited) : stopHook ? (input.cwd || process.env.CLAUDE_PROJECT_DIR || process.cwd()) :
     (appArg || process.cwd());
-  const file = findUp(start, CONFIG) || (asHook && process.env.CLAUDE_PROJECT_DIR && findUp(process.env.CLAUDE_PROJECT_DIR, CONFIG));
+  let file = findUp(start, CONFIG) || (asHook && process.env.CLAUDE_PROJECT_DIR && findUp(process.env.CLAUDE_PROJECT_DIR, CONFIG));
+  if ( stopHook && file ) file = configWithList(file);
   if ( ! file ) {
     if ( asHook ) process.exit(0);        // not a project that uses this check
     stop(`No ${CONFIG} found in ${path.resolve(start)} or above it.`);
@@ -181,9 +203,9 @@ if ( flags.has('--baseline-files') ) {
 }
 const inWork = name => path.join(cfg.work, name);
 
-// Batch mode: the files edited this turn wait in pending.json for the Stop hook.
-const PENDING = inWork('pending.json');
-const readPending = () => { try { return JSON.parse(fs.readFileSync(PENDING, 'utf8')).filter(f => fs.existsSync(f)); } catch (e) { return []; } };
+// Batch mode: the files this agent edited this turn wait in its list for its Stop hook.
+const PENDING = pendingOf(cfg.file), LAST = inWork(`stop-last-${owner}.json`);
+const readPending = () => readList(PENDING);
 // In hook mode only model files inside the checked folders, and the checked journals, matter.
 if ( hook && ! checked(edited) ) process.exit(0);
 if ( hook && cfg.hook === 'batch' ) {
@@ -333,13 +355,13 @@ function typeProblems() {
 
   // TypeScript: the config's "tsc", then the app's own install, then the plugin's.
   const bin = d => path.join(d, 'node_modules', '.bin', 'tsc');
+  const data = pluginData();
   const tscPath = [
     cfg.tsc && path.resolve(cfg.base, cfg.tsc), bin(cfg.base), bin(cfg.app),
-    process.env.CLAUDE_PLUGIN_DATA && bin(process.env.CLAUDE_PLUGIN_DATA), bin(path.dirname(__dirname))
+    data && bin(data), bin(path.dirname(__dirname))
   ].filter(Boolean).find(p => fs.existsSync(p));
   if ( ! tscPath ) {
     // Never install on our own: ask the person first (installing runs code from npm).
-    const data = process.env.CLAUDE_PLUGIN_DATA;
     const cmd = data ? `npm install --prefix "${data}" typescript` : `npm install --save-dev typescript   (in ${cfg.base})`;
     stop(asHook
       ? `TypeScript is not installed, so the type check cannot run.\n` +
@@ -391,6 +413,22 @@ function typeProblems() {
     out.push(last = problem('type error', { file, line: +line, title: `${TS[code] || 'Type error'} (${code})`, detail: msg, fix: cleanupFix(code, msg), key: `type|${file}|${code}|${msg}` }));
   }
   return out;
+}
+
+// The plugin's data folder, where TypeScript is installed. Claude Code sets CLAUDE_PLUGIN_DATA
+// for hooks only, so a check run by hand (through Bash, in a bench or a subagent) finds the
+// folder from where the plugin is installed, else among this plugin's data folders.
+function pluginData() {
+  if ( process.env.CLAUDE_PLUGIN_DATA ) return process.env.CLAUDE_PLUGIN_DATA;
+  // <plugins>/cache/<marketplace>/<plugin>/<version>/scripts -> <plugins>/data/<plugin>-<marketplace>
+  const parts = __dirname.split(path.sep), at = parts.lastIndexOf('cache');
+  if ( at > 0 && parts.length === at + 5 )
+    return path.join(parts.slice(0, at).join(path.sep) || path.sep, 'data', `${parts[at + 2]}@${parts[at + 1]}`.replace(/[^\w-]/g, '-'));
+  // A clone of this repository: the installed plugin's data folder.
+  const data = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'plugins', 'data');
+  const name = JSON.parse(readText(path.join(__dirname, '..', '.claude-plugin', 'plugin.json')) || '{}').name;
+  let mine = []; try { mine = fs.readdirSync(data).filter(n => name && n.startsWith(name + '-')).sort(); } catch (e) {}
+  return mine.length ? path.join(data, mine[0]) : null;
 }
 
 // A file's own level, from a marker in its first lines; else the config's.
@@ -564,7 +602,7 @@ const MODES = {
     if ( hasBase && older && ! targets ) notes.push(`${plural(older, 'older problem')} on the starting list ${older === 1 ? 'is' : 'are'} not shown. See them with --all.`);
     if ( hasBase && fixed ) notes.push(`${plural(fixed, 'problem')} from the starting list ${fixed === 1 ? 'is' : 'are'} fixed. Run --baseline-files <files> to shrink the list.`);
     if ( ! fresh.length ) {
-      if ( stopHook ) { try { fs.unlinkSync(PENDING); fs.unlinkSync(inWork('stop-last.json')); } catch (e) {} logRun('pass', []); }
+      if ( stopHook ) { for ( const f of [PENDING, LAST] ) try { fs.unlinkSync(f); } catch (e) {} logRun('pass', []); }
       if ( asHook ) process.exit(0);
       console.log(green(bold(`FTypechecks: 0 ${hasBase ? 'new ' : ''}problems`)) + ` (${cfg.package})` + (notes.length ? '\n' + notes.join('\n') : ''));
       process.exit(0);
@@ -573,11 +611,12 @@ const MODES = {
     const text = [bold(head), '', show(fresh), ...(notes.length ? ['', ...notes] : [])].join('\n');
     if ( hook ) { console.error(`You edited ${relApp(edited)}. Fix these before going on.\n${text}`); process.exit(2); }
     if ( stopHook ) {
-      // Claude already went on once because of this check, and the problems are the same:
-      // let it stop, so the turn cannot loop. The files stay on the list for next time.
+      // One report per list: this agent was already shown these same problems (this turn or
+      // an earlier one), so let it stop; a changed list reports again. The files stay on its
+      // list, so a later edit checks them again.
       const seen = fresh.map(p => p.key).sort().join('\n');
-      if ( input.stop_hook_active && readText(inWork('stop-last.json')) === seen ) { logRun('pass', fresh, 'not blocked: the same problems blocked the last stop'); process.exit(0); }
-      fs.writeFileSync(inWork('stop-last.json'), seen);
+      if ( readText(LAST) === seen ) { logRun('pass', fresh, 'not blocked: the same problems were reported at the last stop'); process.exit(0); }
+      fs.writeFileSync(LAST, seen);
       logRun('blocked', fresh);
       console.error(`You edited ${plural(targets.length, 'file')} this turn. Fix these before you finish.\n${text}`);
       process.exit(2);

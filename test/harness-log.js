@@ -33,10 +33,15 @@ git('init', '-q', '-b', 'work');
 git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '--allow-empty', '-m', 'start');
 const harness = path.join(app, '.git', 'harness'), log = path.join(harness, 'events.jsonl');
 
-// One end of turn: A.js was edited this turn (pending.json), then the Stop hook runs.
+// The Edit hook: A.js was edited this turn, so it goes on this agent's list for the Stop hook.
+const editA = () => spawnSync(process.execPath, [check, '--hook'], { cwd: app, encoding: 'utf8',
+  input: JSON.stringify({ cwd: app, session_id: 'sess-1', tool_name: 'Edit', tool_input: { file_path: path.join(app, 'src/com/t/A.js') } }) });
+// Forget the last report, so each run reports (one report per list is tested in stop-per-agent.js).
+const forget = () => { for ( const f of fs.readdirSync(path.join(app, '.foam-check')) ) if ( f.startsWith('stop-last-') ) fs.unlinkSync(path.join(app, '.foam-check', f)); };
+// One end of turn: A.js was edited this turn, then the Stop hook runs.
 const stopRun = (extra = {}) => {
-  write('.foam-check/pending.json', JSON.stringify([path.join(app, 'src/com/t/A.js')]));
-  try { fs.unlinkSync(path.join(app, '.foam-check', 'stop-last.json')); } catch (e) {}
+  editA();
+  forget();
   const r = spawnSync(process.execPath, [check, '--stop'], { cwd: app, encoding: 'utf8',
     input: JSON.stringify({ cwd: app, session_id: 'sess-1', ...extra }),
     env: { ...process.env, FTYPECHECKS_NO_LSP: '1', NO_COLOR: '1', CLAUDE_SESSION_ID: 'from-env' } });
@@ -74,19 +79,17 @@ expect('blocked run: exit 2, second line', r.status === 2 && l.length === 2, r.o
 expect('blocked: result and rules', b.result === 'blocked' && b.rules && b.rules['property has no class'] === 1, JSON.stringify(b));
 expect('blocked: finding in detail', /src\/com\/t\/A\.js: .*a/.test(b.detail || '') && b.detail.length <= 2000, b.detail);
 
-// Claude went on once and the problems are the same: not blocked, still logged.
+// The same problems were reported at the last stop: not blocked, still logged.
 r = stopRun();
-const seen = fs.readFileSync(path.join(app, '.foam-check', 'stop-last.json'), 'utf8');
-write('.foam-check/pending.json', JSON.stringify([path.join(app, 'src/com/t/A.js')]));
-write('.foam-check/stop-last.json', seen);
+editA();
 const again = spawnSync(process.execPath, [check, '--stop'], { cwd: app, encoding: 'utf8', input: JSON.stringify({ cwd: app, session_id: 'sess-1', stop_hook_active: true }),
   env: { ...process.env, FTYPECHECKS_NO_LSP: '1', NO_COLOR: '1' } });
 l = lines();
 expect('let stop after one block: exit 0, logged as pass with its rules', again.status === 0 && l.length === 4 && l[3].result === 'pass' && l[3].rules['property has no class'] === 1, JSON.stringify(l[3]));
 
 // Nothing edited this turn: nothing checked, nothing logged.
-try { fs.unlinkSync(path.join(app, '.foam-check', 'pending.json')); } catch (x) {}
-const idle = spawnSync(process.execPath, [check, '--stop'], { cwd: app, encoding: 'utf8', input: JSON.stringify({ cwd: app }), env: { ...process.env, FTYPECHECKS_NO_LSP: '1' } });
+for ( const f of fs.readdirSync(path.join(app, '.foam-check')) ) if ( f.startsWith('pending-') ) fs.unlinkSync(path.join(app, '.foam-check', f));
+const idle = spawnSync(process.execPath, [check, '--stop'], { cwd: app, encoding: 'utf8', input: JSON.stringify({ cwd: app, session_id: 'sess-1' }), env: { ...process.env, FTYPECHECKS_NO_LSP: '1' } });
 expect('nothing edited: exit 0, no line', idle.status === 0 && lines().length === 4);
 
 // A log it cannot write: same exit code, no word about the log.

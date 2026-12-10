@@ -29,6 +29,8 @@ This check finds those mistakes in a few seconds, with no build and no server.
 - Node.
 - A FOAM app with foam3 at `<app>/foam3` and a `pom.js` at `<app>/pom.js`.
 - TypeScript. If it is missing, the hook tells Claude to ask you before it installs it.
+  It goes in the plugin's data folder; a check run by hand (from a terminal, a bench or a
+  subagent) finds it there too.
 - No Java, no build, no running server.
 
 ## Install
@@ -321,9 +323,16 @@ Their old problems are not caused by your edit.
 
 `"hook": "batch"` in the config: after an edit, the hook only notes the file.
 When Claude finishes its turn, one run checks every file edited in that turn
-(the Stop hook). If there are problems, Claude goes on and fixes them. If the
-same problems come back a second time, Claude may stop; the files stay on the
-list for the next turn.
+(the Stop hook). If there are problems, Claude goes on and fixes them.
+
+- **Each agent has its own list.** A subagent's edits are checked when that
+  subagent finishes (the SubagentStop hook) and reported to it, never to the
+  main session. A subagent that edits in another git worktree of the repo (a
+  bench) is found there.
+- **One report per list.** The same problems are reported once. The next stop,
+  in this turn or a later one, is not blocked again by the same list. A changed
+  list is reported again. The files stay on the agent's list until a stop finds
+  none of their problems.
 
 **Harness log.** If the app's repo has a folder `harness` in its git folder
 (`git rev-parse --git-common-dir`), each end-of-turn run adds one JSON line to
@@ -351,6 +360,8 @@ types file in about half a second, and the hook uses that file.
 - `"lspWait"` in the config: how long the hook waits for the LSP, in milliseconds (default 4000).
 - `node test/baseline-files.js <foam3 folder>` tests `--baseline-files` on a small app in a temp folder.
 - `node test/harness-log.js <foam3 folder>` tests the Stop hook's harness log, in a temp git repo.
+- `node test/stop-per-agent.js <foam3 folder>` tests that each agent gets only its own files, once per list, also from another worktree.
+- `node test/tsc-path.js <foam3 folder>` tests that TypeScript in the plugin's data folder is found with no `CLAUDE_PLUGIN_DATA` (a check run by hand).
 - `node test/types.js <foam3 folder>` tests `dao.on...`, `slot.get()` and the test-file `click()` rule (needs TypeScript).
 - The plugin keeps its own copy of the checks for when no LSP runs. `node test/parity.js <app> <FOAM-LSP folder>` runs both on one app and lists every problem only one of them reports. Run it after changing a check in either repo.
 
