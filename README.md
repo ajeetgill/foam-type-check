@@ -37,8 +37,13 @@ This check finds those mistakes in a few seconds, with no build and no server.
 
 In Claude Code:
 
-    /plugin marketplace add ajeetgill/foam-type-check
+    /plugin marketplace add ajeetgill/foam-tools
     /plugin install foam-type-check@foam-tools
+
+The `foam-tools` marketplace lives in its own repo,
+[ajeetgill/foam-tools](https://github.com/ajeetgill/foam-tools), and also lists
+`agent-checks` and `foam-checks`. The old address,
+`/plugin marketplace add ajeetgill/foam-type-check`, still works.
 
 Or try it without installing, from a clone of this repository:
 
