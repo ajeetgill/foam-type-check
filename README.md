@@ -42,8 +42,9 @@ In Claude Code:
 
 The `foam-tools` marketplace lives in its own repo,
 [ajeetgill/foam-tools](https://github.com/ajeetgill/foam-tools), and also lists
-`agent-checks` and `foam-checks`. The old address,
-`/plugin marketplace add ajeetgill/foam-type-check`, still works.
+`agent-checks` and `foam3-traps`. The old address,
+`/plugin marketplace add ajeetgill/foam-type-check`, still works, and lists only
+`foam-type-check`.
 
 Or try it without installing, from a clone of this repository:
 
